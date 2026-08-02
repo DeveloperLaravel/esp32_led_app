@@ -6,105 +6,102 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 void main() {
-  runApp(const Esp32LampsApp());
+  runApp(const Esp32App());
 }
 
-class Esp32LampsApp extends StatelessWidget {
-  const Esp32LampsApp({super.key});
+class Esp32App extends StatelessWidget {
+  const Esp32App({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'التحكم في اللمبات',
+      title: 'ESP32 Smart Lamps',
       locale: const Locale('ar'),
       theme: ThemeData(
         useMaterial3: true,
         colorSchemeSeed: Colors.blue,
-        scaffoldBackgroundColor: const Color(0xFFF5F7FB),
+        scaffoldBackgroundColor: const Color(0xfff4f6fa),
       ),
       home: const Directionality(
         textDirection: TextDirection.rtl,
-        child: LampsControlPage(),
+        child: Esp32ControlPage(),
       ),
     );
   }
 }
 
-class LampsControlPage extends StatefulWidget {
-  const LampsControlPage({super.key});
+class Esp32ControlPage extends StatefulWidget {
+  const Esp32ControlPage({super.key});
 
   @override
-  State<LampsControlPage> createState() =>
-      _LampsControlPageState();
+  State<Esp32ControlPage> createState() => _Esp32ControlPageState();
 }
 
-class _LampsControlPageState
-    extends State<LampsControlPage> {
-  final TextEditingController _ipController =
-      TextEditingController(
-    text: '10.162.170.123',
+class _Esp32ControlPageState extends State<Esp32ControlPage> {
+  final TextEditingController _ipController = TextEditingController(
+    text: '192.168.43.150',
   );
+
+  Timer? _statusTimer;
+
+  bool _isConnected = false;
+  bool _isLoading = false;
+
+  bool _automaticMode = true;
 
   bool _lamp1 = false;
   bool _lamp2 = false;
   bool _lamp3 = false;
 
-  bool _isConnected = false;
-  bool _isCheckingConnection = false;
-  bool _isAllLoading = false;
+  double? _distance;
 
-  int? _loadingLamp;
-
-  String _message =
-      'أدخل عنوان ESP32 ثم اضغط فحص الاتصال';
+  String _message = 'أدخل عنوان ESP32 ثم اضغط اتصال';
 
   String get _baseUrl {
-    String value = _ipController.text.trim();
+    String ip = _ipController.text.trim();
 
-    while (value.endsWith('/')) {
-      value = value.substring(0, value.length - 1);
+    while (ip.endsWith('/')) {
+      ip = ip.substring(0, ip.length - 1);
     }
 
-    if (value.startsWith('http://') ||
-        value.startsWith('https://')) {
-      return value;
+    if (ip.startsWith('http://') || ip.startsWith('https://')) {
+      return ip;
     }
 
-    return 'http://$value';
+    return 'http://$ip';
   }
 
   @override
   void dispose() {
+    _statusTimer?.cancel();
     _ipController.dispose();
     super.dispose();
   }
 
-  Future<http.Response> _getRequest(
-    String path,
-  ) async {
+  Future<http.Response> _get(String path) async {
     final uri = Uri.parse('$_baseUrl$path');
 
-    return http
-        .get(uri)
-        .timeout(const Duration(seconds: 6));
+    return http.get(uri).timeout(
+          const Duration(seconds: 5),
+        );
   }
 
-  Future<void> _checkConnection() async {
+  Future<void> _connect() async {
     if (_ipController.text.trim().isEmpty) {
-      _showError('أدخل عنوان IP الخاص بـ ESP32');
+      _showError('يرجى إدخال عنوان IP');
       return;
     }
 
     FocusScope.of(context).unfocus();
 
     setState(() {
-      _isCheckingConnection = true;
-      _message = 'جاري فحص الاتصال...';
+      _isLoading = true;
+      _message = 'جاري الاتصال بـ ESP32...';
     });
 
     try {
-      final response = await _getRequest('/');
+      final response = await _get('/');
 
       if (response.statusCode != 200) {
         throw HttpException(
@@ -116,14 +113,14 @@ class _LampsControlPageState
 
       setState(() {
         _isConnected = true;
-        _message = 'تم الاتصال بلوحة ESP32 بنجاح';
+        _message = 'تم الاتصال بلوحة ESP32';
       });
 
       await _refreshStatus(showLoading: false);
+
+      _startAutomaticRefresh();
     } on TimeoutException {
-      _showError(
-        'انتهت مهلة الاتصال. تحقق من عنوان IP.',
-      );
+      _showError('انتهت مهلة الاتصال');
     } on SocketException {
       _showError(
         'تعذر الوصول إلى ESP32. تأكد أن الهاتف واللوحة على الشبكة نفسها.',
@@ -133,7 +130,133 @@ class _LampsControlPageState
     } finally {
       if (mounted) {
         setState(() {
-          _isCheckingConnection = false;
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  void _startAutomaticRefresh() {
+    _statusTimer?.cancel();
+
+    _statusTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) {
+        if (_isConnected && !_isLoading) {
+          _refreshStatus(showLoading: false);
+        }
+      },
+    );
+  }
+
+  Future<void> _refreshStatus({
+    bool showLoading = true,
+  }) async {
+    if (showLoading) {
+      setState(() {
+        _isLoading = true;
+        _message = 'جاري تحديث الحالة...';
+      });
+    }
+
+    try {
+      final response = await _get('/lamps/status');
+
+      if (response.statusCode != 200) {
+        throw HttpException(
+          'رمز الاستجابة: ${response.statusCode}',
+        );
+      }
+
+      final Map<String, dynamic> data =
+          jsonDecode(response.body) as Map<String, dynamic>;
+
+      final dynamic distanceValue = data['distance'];
+
+      if (!mounted) return;
+
+      setState(() {
+        _automaticMode = data['mode'] == 'auto';
+
+        _lamp1 = data['lamp1'] == true;
+        _lamp2 = data['lamp2'] == true;
+        _lamp3 = data['lamp3'] == true;
+
+        if (distanceValue is num) {
+          _distance = distanceValue.toDouble();
+        } else {
+          _distance = null;
+        }
+
+        _isConnected = true;
+        _message = 'تم تحديث حالة النظام';
+      });
+    } on TimeoutException {
+      if (showLoading) {
+        _showError('انتهت مهلة قراءة الحالة');
+      }
+    } on SocketException {
+      if (showLoading) {
+        _showError('تعذر الاتصال بلوحة ESP32');
+      }
+    } on FormatException {
+      if (showLoading) {
+        _showError('استجابة ESP32 ليست JSON صحيحة');
+      }
+    } catch (error) {
+      if (showLoading) {
+        _showError('حدث خطأ: $error');
+      }
+    } finally {
+      if (mounted && showLoading) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _changeMode(bool automatic) async {
+    if (_isLoading) return;
+
+    setState(() {
+      _isLoading = true;
+      _message = automatic
+          ? 'جاري تفعيل الوضع التلقائي...'
+          : 'جاري تفعيل الوضع اليدوي...';
+    });
+
+    try {
+      final path = automatic ? '/mode/auto' : '/mode/manual';
+
+      final response = await _get(path);
+
+      if (response.statusCode != 200) {
+        throw HttpException(
+          'رمز الاستجابة: ${response.statusCode}',
+        );
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _automaticMode = automatic;
+        _message = automatic
+            ? 'تم تفعيل التحكم بالحساس'
+            : 'تم تفعيل التحكم من Flutter';
+      });
+
+      await _refreshStatus(showLoading: false);
+    } on TimeoutException {
+      _showError('انتهت مهلة تغيير الوضع');
+    } on SocketException {
+      _showError('تعذر الوصول إلى ESP32');
+    } catch (error) {
+      _showError('فشل تغيير الوضع: $error');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
         });
       }
     }
@@ -143,12 +266,17 @@ class _LampsControlPageState
     required int lampNumber,
     required bool turnOn,
   }) async {
-    if (_loadingLamp != null || _isAllLoading) {
+    if (_automaticMode) {
+      _showError(
+        'حوّل النظام إلى الوضع اليدوي أولًا',
+      );
       return;
     }
 
+    if (_isLoading) return;
+
     setState(() {
-      _loadingLamp = lampNumber;
+      _isLoading = true;
       _message = turnOn
           ? 'جاري تشغيل اللمبة $lampNumber...'
           : 'جاري إطفاء اللمبة $lampNumber...';
@@ -157,7 +285,7 @@ class _LampsControlPageState
     try {
       final action = turnOn ? 'on' : 'off';
 
-      final response = await _getRequest(
+      final response = await _get(
         '/lamp/$lampNumber/$action',
       );
 
@@ -170,8 +298,6 @@ class _LampsControlPageState
       if (!mounted) return;
 
       setState(() {
-        _isConnected = true;
-
         switch (lampNumber) {
           case 1:
             _lamp1 = turnOn;
@@ -199,19 +325,24 @@ class _LampsControlPageState
     } finally {
       if (mounted) {
         setState(() {
-          _loadingLamp = null;
+          _isLoading = false;
         });
       }
     }
   }
 
   Future<void> _setAllLamps(bool turnOn) async {
-    if (_isAllLoading || _loadingLamp != null) {
+    if (_automaticMode) {
+      _showError(
+        'حوّل النظام إلى الوضع اليدوي أولًا',
+      );
       return;
     }
 
+    if (_isLoading) return;
+
     setState(() {
-      _isAllLoading = true;
+      _isLoading = true;
       _message = turnOn
           ? 'جاري تشغيل جميع اللمبات...'
           : 'جاري إطفاء جميع اللمبات...';
@@ -220,7 +351,7 @@ class _LampsControlPageState
     try {
       final action = turnOn ? 'on' : 'off';
 
-      final response = await _getRequest(
+      final response = await _get(
         '/lamps/$action',
       );
 
@@ -236,7 +367,6 @@ class _LampsControlPageState
         _lamp1 = turnOn;
         _lamp2 = turnOn;
         _lamp3 = turnOn;
-        _isConnected = true;
 
         _message = turnOn
             ? 'تم تشغيل جميع اللمبات'
@@ -251,58 +381,7 @@ class _LampsControlPageState
     } finally {
       if (mounted) {
         setState(() {
-          _isAllLoading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _refreshStatus({
-    bool showLoading = true,
-  }) async {
-    if (showLoading) {
-      setState(() {
-        _isAllLoading = true;
-        _message = 'جاري تحديث حالة اللمبات...';
-      });
-    }
-
-    try {
-      final response = await _getRequest(
-        '/lamps/status',
-      );
-
-      if (response.statusCode != 200) {
-        throw HttpException(
-          'رمز الاستجابة: ${response.statusCode}',
-        );
-      }
-
-      final Map<String, dynamic> data =
-          jsonDecode(response.body);
-
-      if (!mounted) return;
-
-      setState(() {
-        _lamp1 = data['lamp1'] == true;
-        _lamp2 = data['lamp2'] == true;
-        _lamp3 = data['lamp3'] == true;
-
-        _isConnected = true;
-        _message = 'تم تحديث حالة اللمبات';
-      });
-    } on TimeoutException {
-      _showError('انتهت مهلة قراءة الحالة');
-    } on SocketException {
-      _showError('تعذر الوصول إلى ESP32');
-    } on FormatException {
-      _showError('استجابة ESP32 غير صحيحة');
-    } catch (error) {
-      _showError('فشل قراءة الحالة: $error');
-    } finally {
-      if (mounted && showLoading) {
-        setState(() {
-          _isAllLoading = false;
+          _isLoading = false;
         });
       }
     }
@@ -312,7 +391,6 @@ class _LampsControlPageState
     if (!mounted) return;
 
     setState(() {
-      _isConnected = false;
       _message = message;
     });
 
@@ -326,26 +404,59 @@ class _LampsControlPageState
       );
   }
 
+  String get _distanceText {
+    if (_distance == null) {
+      return 'لا توجد قراءة';
+    }
+
+    return '${_distance!.toStringAsFixed(1)} سم';
+  }
+
+  String get _distanceZone {
+    final distance = _distance;
+
+    if (distance == null) {
+      return 'خارج النطاق';
+    }
+
+    if (distance >= 2 && distance <= 15) {
+      return 'قريب: اللمبة الأولى';
+    }
+
+    if (distance > 15 && distance <= 35) {
+      return 'متوسط: اللمبة الثانية';
+    }
+
+    if (distance > 35 && distance <= 60) {
+      return 'بعيد: اللمبة الثالثة';
+    }
+
+    return 'بعيد جدًا: اللمبات مطفأة';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bool allOn =
-        _lamp1 && _lamp2 && _lamp3;
+    final bool manualControlsEnabled =
+        !_automaticMode && !_isLoading;
 
-    final bool anyOn =
-        _lamp1 || _lamp2 || _lamp3;
+    final int activeLamps = [
+      _lamp1,
+      _lamp2,
+      _lamp3,
+    ].where((lamp) => lamp).length;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text(
-          'التحكم في ثلاث لمبات',
+          'نظام اللمبات الذكي',
         ),
         centerTitle: true,
         actions: [
           IconButton(
-            onPressed: _isAllLoading
+            onPressed: _isLoading
                 ? null
                 : () => _refreshStatus(),
-            tooltip: 'تحديث الحالة',
+            tooltip: 'تحديث',
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -362,19 +473,20 @@ class _LampsControlPageState
                 children: [
                   _buildConnectionCard(),
                   const SizedBox(height: 16),
-
-                  _buildSummaryCard(
-                    allOn: allOn,
-                    anyOn: anyOn,
+                  _buildSystemStatusCard(
+                    activeLamps: activeLamps,
                   ),
+                  const SizedBox(height: 16),
+                  _buildModeCard(),
+                  const SizedBox(height: 16),
+                  _buildDistanceCard(),
                   const SizedBox(height: 16),
 
                   _LampCard(
-                    number: 1,
                     title: 'اللمبة الأولى',
-                    gpio: 33,
+                    subtitle: 'GPIO 33 • من 2 إلى 15 سم',
                     isOn: _lamp1,
-                    isLoading: _loadingLamp == 1,
+                    enabled: manualControlsEnabled,
                     onChanged: (value) {
                       _setLamp(
                         lampNumber: 1,
@@ -385,11 +497,10 @@ class _LampsControlPageState
                   const SizedBox(height: 12),
 
                   _LampCard(
-                    number: 2,
                     title: 'اللمبة الثانية',
-                    gpio: 13,
+                    subtitle: 'GPIO 13 • من 15 إلى 35 سم',
                     isOn: _lamp2,
-                    isLoading: _loadingLamp == 2,
+                    enabled: manualControlsEnabled,
                     onChanged: (value) {
                       _setLamp(
                         lampNumber: 2,
@@ -400,11 +511,10 @@ class _LampsControlPageState
                   const SizedBox(height: 12),
 
                   _LampCard(
-                    number: 3,
                     title: 'اللمبة الثالثة',
-                    gpio: 27,
+                    subtitle: 'GPIO 27 • من 35 إلى 60 سم',
                     isOn: _lamp3,
-                    isLoading: _loadingLamp == 3,
+                    enabled: manualControlsEnabled,
                     onChanged: (value) {
                       _setLamp(
                         lampNumber: 3,
@@ -418,41 +528,30 @@ class _LampsControlPageState
                     children: [
                       Expanded(
                         child: FilledButton.icon(
-                          onPressed: _isAllLoading
-                              ? null
-                              : () => _setAllLamps(
-                                    true,
-                                  ),
-                          icon: const Icon(
-                            Icons.lightbulb,
-                          ),
-                          label: const Text(
-                            'تشغيل الجميع',
-                          ),
+                          onPressed: manualControlsEnabled
+                              ? () => _setAllLamps(true)
+                              : null,
+                          icon: const Icon(Icons.lightbulb),
+                          label: const Text('تشغيل الجميع'),
                         ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child:
-                            FilledButton.tonalIcon(
-                          onPressed: _isAllLoading
-                              ? null
-                              : () => _setAllLamps(
-                                    false,
-                                  ),
+                        child: FilledButton.tonalIcon(
+                          onPressed: manualControlsEnabled
+                              ? () => _setAllLamps(false)
+                              : null,
                           icon: const Icon(
                             Icons.lightbulb_outline,
                           ),
-                          label: const Text(
-                            'إطفاء الجميع',
-                          ),
+                          label: const Text('إطفاء الجميع'),
                         ),
                       ),
                     ],
                   ),
 
-                  if (_isAllLoading) ...[
-                    const SizedBox(height: 16),
+                  if (_isLoading) ...[
+                    const SizedBox(height: 20),
                     const LinearProgressIndicator(),
                   ],
                 ],
@@ -472,8 +571,8 @@ class _LampsControlPageState
           children: [
             TextField(
               controller: _ipController,
-              keyboardType: TextInputType.url,
               textDirection: TextDirection.ltr,
+              keyboardType: TextInputType.url,
               decoration: const InputDecoration(
                 labelText: 'عنوان IP الخاص بـ ESP32',
                 hintText: '192.168.43.150',
@@ -485,25 +584,12 @@ class _LampsControlPageState
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
-                onPressed: _isCheckingConnection
-                    ? null
-                    : _checkConnection,
-                icon: _isCheckingConnection
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child:
-                            CircularProgressIndicator(
-                          strokeWidth: 2,
-                        ),
-                      )
-                    : const Icon(
-                        Icons.wifi_find,
-                      ),
+                onPressed: _isLoading ? null : _connect,
+                icon: const Icon(Icons.wifi_find),
                 label: Text(
-                  _isCheckingConnection
-                      ? 'جاري الاتصال...'
-                      : 'فحص الاتصال',
+                  _isConnected
+                      ? 'إعادة الاتصال'
+                      : 'اتصال',
                 ),
               ),
             ),
@@ -513,11 +599,10 @@ class _LampsControlPageState
     );
   }
 
-  Widget _buildSummaryCard({
-    required bool allOn,
-    required bool anyOn,
+  Widget _buildSystemStatusCard({
+    required int activeLamps,
   }) {
-    final Color statusColor =
+    final statusColor =
         _isConnected ? Colors.green : Colors.red;
 
     return Card(
@@ -528,8 +613,7 @@ class _LampsControlPageState
             Row(
               children: [
                 CircleAvatar(
-                  backgroundColor:
-                      statusColor.withValues(
+                  backgroundColor: statusColor.withValues(
                     alpha: 0.12,
                   ),
                   child: Icon(
@@ -552,29 +636,128 @@ class _LampsControlPageState
             ),
             const Divider(height: 28),
             Row(
-              mainAxisAlignment:
-                  MainAxisAlignment.spaceAround,
               children: [
-                _StatusItem(
-                  label: 'المتصلة',
-                  value: _isConnected
-                      ? 'نعم'
-                      : 'لا',
+                Expanded(
+                  child: _StatusItem(
+                    label: 'الاتصال',
+                    value: _isConnected
+                        ? 'متصل'
+                        : 'غير متصل',
+                  ),
                 ),
-                _StatusItem(
-                  label: 'اللمبات العاملة',
-                  value:
-                      '${[_lamp1, _lamp2, _lamp3].where((lamp) => lamp).length}/3',
+                Expanded(
+                  child: _StatusItem(
+                    label: 'الوضع',
+                    value: _automaticMode
+                        ? 'تلقائي'
+                        : 'يدوي',
+                  ),
                 ),
-                _StatusItem(
-                  label: 'الحالة العامة',
-                  value: allOn
-                      ? 'الكل يعمل'
-                      : anyOn
-                          ? 'جزئي'
-                          : 'الكل متوقف',
+                Expanded(
+                  child: _StatusItem(
+                    label: 'تعمل',
+                    value: '$activeLamps / 3',
+                  ),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModeCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'وضع التشغيل',
+              style: Theme.of(context)
+                  .textTheme
+                  .titleMedium
+                  ?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+            ),
+            const SizedBox(height: 12),
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment<bool>(
+                  value: true,
+                  icon: Icon(Icons.sensors),
+                  label: Text('تلقائي'),
+                ),
+                ButtonSegment<bool>(
+                  value: false,
+                  icon: Icon(Icons.touch_app),
+                  label: Text('يدوي'),
+                ),
+              ],
+              selected: {_automaticMode},
+              onSelectionChanged: _isLoading
+                  ? null
+                  : (values) {
+                      _changeMode(values.first);
+                    },
+            ),
+            const SizedBox(height: 10),
+            Text(
+              _automaticMode
+                  ? 'الحساس يتحكم في اللمبات حسب المسافة.'
+                  : 'يمكنك التحكم في كل لمبة من التطبيق.',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDistanceCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.blue.withValues(
+                  alpha: 0.12,
+                ),
+              ),
+              child: const Icon(
+                Icons.social_distance,
+                size: 36,
+                color: Colors.blue,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment:
+                    CrossAxisAlignment.start,
+                children: [
+                  const Text('المسافة الحالية'),
+                  const SizedBox(height: 4),
+                  Text(
+                    _distanceText,
+                    style: Theme.of(context)
+                        .textTheme
+                        .headlineSmall
+                        ?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(_distanceZone),
+                ],
+              ),
             ),
           ],
         ),
@@ -585,19 +768,17 @@ class _LampsControlPageState
 
 class _LampCard extends StatelessWidget {
   const _LampCard({
-    required this.number,
     required this.title,
-    required this.gpio,
+    required this.subtitle,
     required this.isOn,
-    required this.isLoading,
+    required this.enabled,
     required this.onChanged,
   });
 
-  final int number;
   final String title;
-  final int gpio;
+  final String subtitle;
   final bool isOn;
-  final bool isLoading;
+  final bool enabled;
   final ValueChanged<bool> onChanged;
 
   @override
@@ -608,19 +789,14 @@ class _LampCard extends StatelessWidget {
         child: Row(
           children: [
             AnimatedContainer(
-              duration:
-                  const Duration(milliseconds: 250),
+              duration: const Duration(milliseconds: 250),
               width: 58,
               height: 58,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: isOn
-                    ? Colors.amber.withValues(
-                        alpha: 0.18,
-                      )
-                    : Colors.grey.withValues(
-                        alpha: 0.14,
-                      ),
+                    ? Colors.amber.withValues(alpha: 0.2)
+                    : Colors.grey.withValues(alpha: 0.12),
               ),
               child: Icon(
                 isOn
@@ -648,30 +824,24 @@ class _LampCard extends StatelessWidget {
                         ),
                   ),
                   const SizedBox(height: 4),
+                  Text(subtitle),
+                  const SizedBox(height: 4),
                   Text(
-                    'GPIO $gpio • ${isOn ? "تعمل" : "متوقفة"}',
+                    isOn ? 'تعمل الآن' : 'متوقفة',
                     style: TextStyle(
                       color: isOn
                           ? Colors.green
-                          : Colors.grey.shade700,
+                          : Colors.grey,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
               ),
             ),
-            if (isLoading)
-              const SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                ),
-              )
-            else
-              Switch(
-                value: isOn,
-                onChanged: onChanged,
-              ),
+            Switch(
+              value: isOn,
+              onChanged: enabled ? onChanged : null,
+            ),
           ],
         ),
       ),
@@ -690,26 +860,22 @@ class _StatusItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: Column(
-        children: [
-          Text(
-            value,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-            ),
+    return Column(
+      children: [
+        Text(
+          value,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontWeight: FontWeight.bold,
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall,
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
     );
   }
 }
