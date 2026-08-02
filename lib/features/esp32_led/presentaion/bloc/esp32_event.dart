@@ -8,6 +8,7 @@ ledTurnedOn
 ledTurnedOff
 statusRequested
  */
+
 @freezed
 sealed class Esp32Event with _$Esp32Event {
   const factory Esp32Event.ipChanged(

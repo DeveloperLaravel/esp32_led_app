@@ -4,6 +4,8 @@ import '../models/led_status_model.dart';
 /*
 وظيفة Mapper هي التحويل:
 
+Mapper هو مترجم بين Model وEntity.
+
 LedStatusModel
       ↓
 LedStatus
